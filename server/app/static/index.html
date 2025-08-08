@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Face-Only Clip Maker</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #0b0d10; --card: #11151a; --muted:#94a3b8; --acc: #04a4ff; --acc2:#22c55e; --text:#e5e7eb; --border:#1f2937 }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Ubuntu, Cantarell, Helvetica Neue, Arial; background: var(--bg); color: var(--text); }
+    .container { max-width: 980px; margin: 40px auto; padding: 0 16px; }
+    .card { background: linear-gradient(180deg, rgba(255,255,255,.03), rgba(255,255,255,.02)); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.3) }
+    h1 { font-size: 28px; margin: 0 0 12px }
+    p.muted { color: var(--muted); margin: 0 0 20px }
+    label { display:block; margin: 14px 0 6px; font-weight: 600 }
+    input[type="file"], textarea { width: 100%; background: #0f1216; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px }
+    textarea { min-height: 100px; resize: vertical }
+    .row { display: grid; grid-template-columns: 1fr; gap: 16px }
+    .btn { background: var(--acc); color: #001018; border: none; padding: 12px 16px; border-radius: 12px; font-weight: 700; cursor: pointer }
+    .btn:disabled { opacity: .6; cursor: not-allowed }
+    .btn.secondary { background: transparent; border:1px solid var(--border); color: var(--text) }
+    .status { margin-top: 20px; padding: 12px; border-radius: 12px; background: #0f1216; border: 1px dashed var(--border) }
+    .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 12px }
+    .chip { display:inline-block; padding: 6px 10px; border-radius: 9999px; border:1px solid var(--border); color: var(--muted); margin-right: 8px }
+    .footer { margin-top: 28px; font-size: 12px; color: var(--muted) }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Face‑Only Clip Maker</h1>
+      <p class="muted">Upload multiple videos or paste YouTube URLs. We’ll generate 20–30s clips showing only the speaker’s face and voice. Download as a ZIP.</p>
+      <div class="row">
+        <div>
+          <label>Upload videos</label>
+          <input id="videos" type="file" accept="video/*" multiple />
+        </div>
+        <div>
+          <label>YouTube URLs (one per line)</label>
+          <textarea id="urls" placeholder="https://www.youtube.com/watch?v=...\nhttps://youtu.be/...\n...\n"></textarea>
+        </div>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center; margin-top: 16px">
+        <button id="startBtn" class="btn">Start</button>
+        <button id="resetBtn" class="btn secondary">Reset</button>
+        <span id="jobId" class="chip" style="display:none"></span>
+      </div>
+      <div id="status" class="status" style="display:none"></div>
+      <div id="clips" class="clips"></div>
+      <div id="download" style="margin-top: 16px"></div>
+      <div class="footer">Processing is CPU-optimized but may take time for long videos. Keep this tab open; it will auto-refresh the job status.</div>
+    </div>
+  </div>
+
+  <script>
+    const startBtn = document.getElementById('startBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const videos = document.getElementById('videos');
+    const urls = document.getElementById('urls');
+    const jobIdEl = document.getElementById('jobId');
+    const statusEl = document.getElementById('status');
+    const clipsEl = document.getElementById('clips');
+    const dlEl = document.getElementById('download');
+
+    let pollTimer = null;
+
+    function resetUI() {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      jobIdEl.style.display = 'none';
+      statusEl.style.display = 'none';
+      statusEl.textContent = '';
+      clipsEl.innerHTML = '';
+      dlEl.innerHTML = '';
+    }
+
+    resetBtn.onclick = () => {
+      videos.value = '';
+      urls.value = '';
+      resetUI();
+    }
+
+    startBtn.onclick = async () => {
+      resetUI();
+      startBtn.disabled = true;
+
+      const fd = new FormData();
+      for (const f of videos.files) fd.append('videos', f);
+      if (urls.value.trim()) fd.append('urls', urls.value.trim());
+
+      try {
+        const res = await fetch('/api/jobs', { method: 'POST', body: fd });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const jobId = data.job_id;
+        jobIdEl.style.display = 'inline-block';
+        jobIdEl.textContent = jobId;
+        statusEl.style.display = 'block';
+        statusEl.textContent = 'Queued...';
+        poll(jobId);
+      } catch (e) {
+        alert('Failed to start job: ' + e);
+      } finally {
+        startBtn.disabled = false;
+      }
+    }
+
+    async function poll(jobId) {
+      async function tick() {
+        try {
+          const res = await fetch(`/api/jobs/${jobId}`);
+          if (!res.ok) return;
+          const st = await res.json();
+          statusEl.style.display = 'block';
+          statusEl.innerHTML = `<div><strong>Status:</strong> ${st.state} — ${st.message || ''}</div>
+            <div style="margin-top:6px"><strong>Progress:</strong> ${st.processed_inputs || 0}/${st.total_inputs || 0}</div>`;
+
+          if (Array.isArray(st.clips)) {
+            clipsEl.innerHTML = '';
+            for (const c of st.clips) {
+              const a = document.createElement('a');
+              a.href = `/${encodeURIComponent(c)}`; // placeholder; not direct link
+              a.textContent = c;
+              a.style.color = '#9ae6b4';
+              clipsEl.appendChild(a);
+            }
+          }
+
+          if (st.state === 'finished') {
+            clearInterval(pollTimer);
+            const a = document.createElement('a');
+            a.href = `/api/jobs/${jobId}/download`;
+            a.textContent = 'Download ZIP';
+            a.className = 'btn';
+            dlEl.innerHTML = '';
+            dlEl.appendChild(a);
+          }
+        } catch (e) { /* ignore */ }
+      }
+      await tick();
+      pollTimer = setInterval(tick, 3000);
+    }
+  </script>
+</body>
+</html>
